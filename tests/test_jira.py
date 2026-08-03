@@ -467,3 +467,52 @@ def test_update_fortisoar_fails_loudly_on_bad_soar_credentials(ops, requests_moc
                                                'cyops_password': 'bad'},
                              env=_update_fortisoar_env())
     assert 'Could not authenticate' in str(exc.value)
+
+
+def test_update_fortisoar_queries_sourceId_with_the_capital_I(ops, requests_mock):
+    # FortiSOAR field names are case-sensitive in a query string and it answers
+    # 400 to an unknown one. The lower-cased `sourceid` this shipped with could
+    # never match, and the error body was then indexed for 'hydra:member'.
+    requests_mock.post('https://soar.example.com/auth/authenticate',
+                       json={'token': 'jwt'}, status_code=200)
+    requests_mock.get('https://soar.example.com/api/3/incidents',
+                      json={'hydra:member': [{'@id': '/api/3/incidents/1', 'name': 'n',
+                                              'jiraPriority': None, 'jiraStatus': None}]},
+                      status_code=200)
+    requests_mock.put('https://soar.example.com/api/3/incidents/1', json={}, status_code=200)
+    ops.update_fortisoar(_cloud_config(), {'jira_key': 'PROJ-1', 'cyops_username': 'u',
+                                           'cyops_password': 'p'},
+                         env=_update_fortisoar_env())
+    lookup = [r for r in requests_mock.request_history if r.method == 'GET'][0]
+    assert 'sourceId=PROJ-1' in lookup.url
+
+
+def test_update_fortisoar_reports_an_unmatched_jira_key(ops, requests_mock):
+    requests_mock.post('https://soar.example.com/auth/authenticate',
+                       json={'token': 'jwt'}, status_code=200)
+    requests_mock.get('https://soar.example.com/api/3/incidents',
+                      json={'hydra:member': []}, status_code=200)
+    with pytest.raises(Exception) as exc:
+        ops.update_fortisoar(_cloud_config(), {'jira_key': 'NOSUCH-1', 'cyops_username': 'u',
+                                               'cyops_password': 'p'},
+                             env=_update_fortisoar_env())
+    assert 'No FortiSOAR incident has sourceId NOSUCH-1' in str(exc.value)
+
+
+def test_update_fortisoar_raises_when_the_incident_write_fails(ops, requests_mock):
+    # Unchecked, the error body was returned as though it were the updated
+    # record. jiraStatus/jiraPriority ship with the bi-directional solution
+    # pack, so this is what a missing prerequisite looks like.
+    requests_mock.post('https://soar.example.com/auth/authenticate',
+                       json={'token': 'jwt'}, status_code=200)
+    requests_mock.get('https://soar.example.com/api/3/incidents',
+                      json={'hydra:member': [{'@id': '/api/3/incidents/1', 'name': 'n',
+                                              'jiraPriority': None, 'jiraStatus': None}]},
+                      status_code=200)
+    requests_mock.put('https://soar.example.com/api/3/incidents/1',
+                      text='{"message":"nope"}', status_code=400)
+    with pytest.raises(Exception) as exc:
+        ops.update_fortisoar(_cloud_config(), {'jira_key': 'PROJ-1', 'cyops_username': 'u',
+                                               'cyops_password': 'p'},
+                             env=_update_fortisoar_env())
+    assert 'solution pack' in str(exc.value)

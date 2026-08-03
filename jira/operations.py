@@ -705,19 +705,33 @@ def update_fortisoar(config, params, **kwargs):
         "Content-Type": "application/json",
         "Authorization": "Bearer " + token
     }
-    url = cyops_url + '/api/3/incidents?sourceid={}'.format(jira_key)
+    # `sourceId`, not `sourceid`. FortiSOAR's field names are case-sensitive in
+    # a query string and it answers 400 to an unknown one, so the lower-cased
+    # spelling this shipped with could never match an incident -- the response
+    # was an error body, and the very next line indexed `hydra:member` on it.
+    # Live-verified: ?sourceid=X -> 400, ?sourceId=X -> 200.
+    url = cyops_url + '/api/3/incidents?sourceId={}'.format(jira_key)
     result = requests.get(url, headers=request_headers, verify=verify_ssl)
-    json_result = json.loads(result.content.decode('UTF-8'))
-    incident_id = json_result['hydra:member'][0]['@id']
-    incident_priority_list = json_result['hydra:member'][0]['jiraPriority']
+    if not result.ok:
+        raise ConnectorError(
+            'Could not look up the FortiSOAR incident for {0}: HTTP {1}'.format(jira_key, result.status_code))
+    matches = json.loads(result.content.decode('UTF-8')).get('hydra:member') or []
+    if not matches:
+        # An unmatched key is an ordinary outcome -- the Jira issue was not
+        # raised from FortiSOAR -- and has to say so rather than IndexError.
+        raise ConnectorError(
+            'No FortiSOAR incident has sourceId {0}, so there is nothing to update'.format(jira_key))
+    incident = matches[0]
+    incident_id = incident['@id']
+    incident_priority_list = incident.get('jiraPriority')
     incident_priority = ""
     if incident_priority_list:
         incident_priority = incident_priority_list['@id']
     incident_status = ""
-    incident_status_list = json_result['hydra:member'][0]['jiraStatus']
+    incident_status_list = incident.get('jiraStatus')
     if incident_status_list:
         incident_status = incident_status_list['@id']
-    incident_name = json_result['hydra:member'][0]['name']
+    incident_name = incident.get('name')
     inc_url = cyops_url + incident_id
     update_result = {}
     # Update Incident
@@ -731,8 +745,22 @@ def update_fortisoar(config, params, **kwargs):
             jira_priority] != incident_priority or id != incident_status or jira_summary != incident_name:
             payload = {"jiraStatus": id, "jiraPriority": jira_mapping_priority[jira_priority]}
             update_result = requests.put(inc_url, data=json.dumps(payload), headers=request_headers, verify=verify_ssl)
+            # Checked, because the unchecked version returned the error body as
+            # though it were the updated record -- and `jiraStatus` /
+            # `jiraPriority` only exist on an incident once the Jira
+            # bi-directional solution pack has been imported, so a failure here
+            # is what a missing prerequisite looks like.
+            if not update_result.ok:
+                raise ConnectorError(
+                    'Could not update FortiSOAR incident {0}: HTTP {1}. The jiraStatus and '
+                    'jiraPriority fields come with the Jira bi-directional solution pack -- '
+                    'without it the incident has nothing to write to. Response: {2}'.format(
+                        incident_id, update_result.status_code,
+                        update_result.content.decode('UTF-8')[:200]))
             return json.loads(update_result.content.decode('UTF-8'))
         return update_result
+    except ConnectorError:
+        raise
     except Exception as e:
         raise ConnectorError(e)
 
