@@ -84,3 +84,36 @@ not what the documentation implies:
 - **`Validate JQL query` is Cloud-only.** The `/jql/parse` endpoint does not
   exist on Server / Data Center, and the operation says so rather than
   returning an obscure 404.
+
+## Update FortiSOAR Record requires custom schema
+
+Update FortiSOAR Record runs the reverse direction: a Jira webhook reaches
+FortiSOAR, and the operation writes the issue's status and priority back onto
+the incident the ticket was raised from. It is the only operation that is not
+self-contained -- it depends on schema the connector does not create, and on a
+`request` environment only a webhook-triggered playbook provides.
+
+Before it can do anything, the target FortiSOAR deployment needs all four of:
+
+| Prerequisite | Used for |
+| --- | --- |
+| `incidents.sourceId` holding the Jira issue key | finding the incident to update |
+| `incidents.jiraStatus` (picklist field) | the value written back |
+| `incidents.jiraPriority` (picklist field) | the value written back |
+| Picklists `JiraStatus` and `jiraPriority` | resolving Jira's names to those fields |
+
+The bundled `Update FortiSOAR Record` playbook's *Set Mapping* step builds
+`jira_mapping_status` and `jira_mapping_priority` by resolving names against
+those two picklists, so it is the playbook, not the connector, that supplies
+the mapping. The operation reads both from its `env`, which means it cannot be
+driven from a connector-execute call -- it only runs from that playbook.
+
+None of this is created by installing the connector, and none of it is created
+by the `Jira Bi-Directional Integration` solution pack either: that pack's only
+schema is a single `jiraTicketID` string on **alerts**, and its playbooks sync
+through that field without calling this operation. The two fields and two
+picklists are deployment-specific and have to exist already.
+
+Where they do not, the lookup itself still succeeds and the write is what
+fails; the operation raises rather than reporting a success that changed
+nothing.
